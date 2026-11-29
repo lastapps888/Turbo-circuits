@@ -7,7 +7,7 @@ const gj=async k=>{const v=await R('GET',k);return v?JSON.parse(v):null},sj=(k,v
 const DAILY=5000,LIC_DAYS=14,OWNER='XWU72NND62NDKO93ND9',day=()=>new Date().toISOString().slice(0,10),dn=x=>Date.parse(x+'T00:00:00Z')/864e5;
 const hp=(p,s)=>C.scryptSync(p,s,32).toString('hex'),gen=()=>Array.from(C.randomBytes(19),b=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b%32]).join('');
 let SEC,KEY,PR={};
-const newU=(name,o={})=>Object.assign({name,email:'',salt:'',h:'',d:DAILY,b:0,day:day(),prem:0,adm:0,custom:[],cars:[],best:{},del:[]},o);
+const newU=(name,o={})=>Object.assign({name,email:'',salt:'',h:'',d:10000,b:0,day:day(),sk:0,ld:'',up:{},prem:0,adm:0,custom:[],cars:[],best:{},del:[]},o);
 async function init(){if(SEC)return;
  let s=process.env.SESSION_SECRET||await R('GET','secret');if(!s){await R('SET','secret',C.randomBytes(32).toString('hex'),'NX');s=await R('GET','secret')}
  let k=await R('GET','key');if(!k){const g=C.generateKeyPairSync('ec',{namedCurve:'P-256'});await R('SET','key',JSON.stringify({priv:g.privateKey.export({type:'pkcs8',format:'pem'}),pub:g.publicKey.export({format:'jwk'})}),'NX');k=await R('GET','key')}
@@ -19,9 +19,9 @@ async function init(){if(SEC)return;
 const sign=s=>C.createHmac('sha256',SEC).update(s).digest('hex'),mkTok=u=>{const b=u+'~'+(Date.now()+30*864e5);return b+'~'+sign(b)};
 async function who(req){const t=String(req.headers.authorization||'').slice(7).split('~');if(t.length!=3||sign(t[0]+'~'+t[1])!==t[2]||+t[1]<Date.now())return null;return gj('u:'+t[0])}
 const lic=u=>{if(!u.prem)return null;const exp=Date.now()+LIC_DAYS*864e5;return{u:u.name,exp,sig:C.sign('sha256',Buffer.from(u.name+'|'+exp),{key:KEY.priv,dsaEncoding:'ieee-p1363'}).toString('base64')}};
-const roll=u=>{const k=day();if(dn(k)>dn(u.day)){const n=Math.min(400,dn(k)-dn(u.day));u.d=Math.min(u.d+DAILY*n,Math.max(u.d,PR.cap||50000))}u.day=k};
+const roll=u=>{u.day=day()};
 const mrg=(a,b)=>{const m=new Map(a.map(x=>[x.id,x]));b.forEach(x=>{if(x&&x.id&&JSON.stringify(x).length<40000){const o=m.get(x.id);if(!o||(x.u||0)>=(o.u||0))m.set(x.id,x)}});return[...m.values()].slice(0,100)};
-const out=u=>{roll(u);return{d:u.d,b:u.b,day:u.day,lic:lic(u),adm:!!u.adm,pr:PR,custom:u.custom,cars:u.cars,best:u.best,del:u.del}};
+const out=u=>{roll(u);return{d:u.d,b:u.b,day:u.day,sk:u.sk||0,ld:u.ld||'',up:u.up||{},lic:lic(u),adm:!!u.adm,pr:PR,custom:u.custom,cars:u.cars,best:u.best,del:u.del}};
 const J=u=>fetch(u).then(r=>r.json());
 const mail=async(to,sub,txt)=>{const k=process.env.RESEND_API_KEY;if(!k){console.log('[E-MAIL non configuré — RESEND_API_KEY manquant]',to,txt);return}try{await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+k,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.MAIL_FROM||'Turbo Circuits <onboarding@resend.dev>',to:[to],subject:sub,text:txt})})}catch(e){console.log('Erreur e-mail',e.message)}};
 async function verify(pv,cr){
@@ -55,7 +55,9 @@ module.exports=async(req,res)=>{
    if(!u){u=newU(key,{disp:em||id.name||key,email:em});if(await R('SET','u:'+key,JSON.stringify(u),'NX'))await R('SADD','users',key);if(em)await R('SET','e:'+em,key,'NX')}
    return send(200,{tok:mkTok(u.name),u:u.disp||u.name})}
   const u=await who(req);if(!u)return send(401,{e:'Non connecté'});
-  if(p=='sync'){roll(u);const sp=Math.max(0,Math.min(1e6,+b.spent||0)),f=Math.min(u.d,sp);u.d-=f;u.b=Math.max(0,u.b-(sp-f));
+  if(p=='sync'){roll(u);const sp=Math.max(-2e6,Math.min(1e6,+b.spent||0));if(sp<0)u.d+=-sp;else{const f=Math.min(u.d,sp);u.d-=f;u.b=Math.max(0,u.b-(sp-f))}
+   if(typeof b.ld=='string'&&b.ld.length==10&&(!u.ld||b.ld>u.ld)){u.ld=b.ld;u.sk=Math.min(9999,Math.max(0,Math.round(+b.sk)||0))}
+   u.up=u.up||{};if(b.up&&typeof b.up=='object')for(const k of Object.keys(b.up).slice(0,200)){const a=Array.isArray(b.up[k])?b.up[k]:[],o=u.up[k]||[0,0,0,0,0];u.up[k]=[0,1,2,3,4].map(i=>Math.min(5,Math.max(o[i]||0,Math.round(+a[i])||0)))}
    u.del=[...new Set(u.del.concat((Array.isArray(b.del)?b.del:[]).map(String)))].slice(-500);
    u.custom=mrg(u.custom,Array.isArray(b.custom)?b.custom:[]).filter(x=>!u.del.includes(x.id));u.cars=mrg(u.cars,Array.isArray(b.cars)?b.cars:[]).filter(x=>!u.del.includes(x.id));
    if(b.best&&typeof b.best=='object')for(const k in b.best){const v=+b.best[k];if(isFinite(v)&&(u.best[k]==null||v<u.best[k]))u.best[k]=v}
