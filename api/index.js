@@ -33,9 +33,9 @@ async function verify(pv,cr){
 module.exports=async(req,res)=>{
  res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Access-Control-Allow-Headers','Content-Type,Authorization');res.setHeader('Access-Control-Allow-Methods','GET,POST,PUT,OPTIONS');
  const send=(c,o)=>{res.statusCode=c;res.end(JSON.stringify(o))};if(req.method=='OPTIONS')return send(204,{});
- try{if(!DB||!TK)return send(500,{e:'Base de données non configurée'});await init();PR=(await gj('pr'))||{};
+ try{if(!DB||!TK){if(String(req.query&&req.query.r)=='ping')return send(200,{tc:1,db:0});return send(500,{e:'Base de données non configurée'})}await init();PR=(await gj('pr'))||{};
   const p=String((req.query&&req.query.r)||''),b=typeof req.body=='string'?JSON.parse(req.body||'{}'):(req.body||{}),M=req.method;
-  if(p=='ping')return send(200,{tc:1,pub:KEY.pub,gid:process.env.GOOGLE_CLIENT_ID||'',soc:{google:process.env.GOOGLE_CLIENT_ID||'',facebook:process.env.FACEBOOK_APP_ID||'',apple:process.env.APPLE_CLIENT_ID||''},pr:PR});
+  if(p=='ping')return send(200,{tc:1,db:1,pub:KEY.pub,gid:process.env.GOOGLE_CLIENT_ID||'',soc:{google:process.env.GOOGLE_CLIENT_ID||'',facebook:process.env.FACEBOOK_APP_ID||'',apple:process.env.APPLE_CLIENT_ID||''},pr:PR});
   const EM=/^[^@\s]+@[^@\s]+\.[^@\s]+$/;
   if(p=='register'){const n=String(b.u||'').trim().toLowerCase(),em=String(b.email||'').trim().toLowerCase(),pw=String(b.p||'');
    if(!/^[a-z0-9_.-]{3,20}$/.test(n))return send(400,{e:'Nom : 3 à 20 caractères (lettres, chiffres, _ . -)'});if(!EM.test(em)||em.length>120)return send(400,{e:'Adresse e-mail invalide'});if(pw.length<6)return send(400,{e:'Mot de passe : 6 caractères minimum'});
