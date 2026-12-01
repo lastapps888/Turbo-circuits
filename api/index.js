@@ -21,7 +21,7 @@ async function who(req){const t=String(req.headers.authorization||'').slice(7).s
 const lic=u=>{if(!u.prem)return null;const exp=Date.now()+LIC_DAYS*864e5;return{u:u.name,exp,sig:C.sign('sha256',Buffer.from(u.name+'|'+exp),{key:KEY.priv,dsaEncoding:'ieee-p1363'}).toString('base64')}};
 const roll=u=>{u.day=day()};
 const mrg=(a,b)=>{const m=new Map(a.map(x=>[x.id,x]));b.forEach(x=>{if(x&&x.id&&JSON.stringify(x).length<40000){const o=m.get(x.id);if(!o||(x.u||0)>=(o.u||0))m.set(x.id,x)}});return[...m.values()].slice(0,100)};
-const out=u=>{roll(u);return{d:u.d,b:u.b,day:u.day,sk:u.sk||0,ld:u.ld||'',up:u.up||{},lic:lic(u),adm:!!u.adm,pr:PR,custom:u.custom,cars:u.cars,best:u.best,del:u.del}};
+const out=u=>{roll(u);return{sh:u.sh||{o:{skins:[],badges:[]},s:{},b:''},d:u.d,b:u.b,day:u.day,sk:u.sk||0,ld:u.ld||'',up:u.up||{},lic:lic(u),adm:!!u.adm,pr:PR,custom:u.custom,cars:u.cars,best:u.best,del:u.del}};
 const J=u=>fetch(u).then(r=>r.json());
 const mail=async(to,sub,txt)=>{const k=process.env.RESEND_API_KEY;if(!k){console.log('[E-MAIL non configuré — RESEND_API_KEY manquant]',to,txt);return}try{await fetch('https://api.resend.com/emails',{method:'POST',headers:{Authorization:'Bearer '+k,'Content-Type':'application/json'},body:JSON.stringify({from:process.env.MAIL_FROM||'Turbo Circuits <onboarding@resend.dev>',to:[to],subject:sub,text:txt})})}catch(e){console.log('Erreur e-mail',e.message)}};
 async function verify(pv,cr){
@@ -54,17 +54,33 @@ module.exports=async(req,res)=>{
    let u=await gj('u:'+key);if(!u&&em){const nm=await R('GET','e:'+em);if(nm)u=await gj('u:'+nm)}
    if(!u){u=newU(key,{disp:em||id.name||key,email:em});if(await R('SET','u:'+key,JSON.stringify(u),'NX'))await R('SADD','users',key);if(em)await R('SET','e:'+em,key,'NX')}
    return send(200,{tok:mkTok(u.name),u:u.disp||u.name})}
-  const u=await who(req);if(!u)return send(401,{e:'Non connecté'});
+  const u=await who(req);
+  if(p=='community/list'){const ids=(await R('SMEMBERS','cmlist')).slice(0,300),vs=ids.length?await R('MGET',...ids.map(i=>'cm:'+i)):[];return send(200,{items:vs.filter(Boolean).map(x=>{const c=JSON.parse(x);return{id:c.id,n:c.n,by:c.by,bg:c.bg,dl:c.dl||0,rs:c.rs||0,rc:c.rc||0,prem:!!c.prem,cost:c.cost||0,env:c.env||'',aw:c.aw,ah:c.ah,p:c.th,own:!!u&&c.uid===u.name,t:c.t}})})}
+  if(p=='community/get'){const c=await gj('cm:'+String((req.query&&req.query.id)||''));if(!c)return send(404,{e:'Circuit introuvable (retiré de la communauté ?)'});if(c.prem&&!(u&&u.prem))return send(403,{e:'Circuit Premium : réservé aux membres Premium'});return send(200,{c:{id:c.id,n:c.n,...c.d}})}
+  if(!u)return send(401,{e:'Non connecté'});
   if(p=='sync'){roll(u);const sp=Math.max(-2e6,Math.min(1e6,+b.spent||0));if(sp<0)u.d+=-sp;else{const f=Math.min(u.d,sp);u.d-=f;u.b=Math.max(0,u.b-(sp-f))}
    if(typeof b.ld=='string'&&b.ld.length==10&&(!u.ld||b.ld>u.ld)){u.ld=b.ld;u.sk=Math.min(9999,Math.max(0,Math.round(+b.sk)||0))}
    u.up=u.up||{};if(b.up&&typeof b.up=='object')for(const k of Object.keys(b.up).slice(0,200)){const a=Array.isArray(b.up[k])?b.up[k]:[],o=u.up[k]||[0,0,0,0,0];u.up[k]=[0,1,2,3,4].map(i=>Math.min(5,Math.max(o[i]||0,Math.round(+a[i])||0)))}
    u.del=[...new Set(u.del.concat((Array.isArray(b.del)?b.del:[]).map(String)))].slice(-500);
    u.custom=mrg(u.custom,Array.isArray(b.custom)?b.custom:[]).filter(x=>!u.del.includes(x.id));u.cars=mrg(u.cars,Array.isArray(b.cars)?b.cars:[]).filter(x=>!u.del.includes(x.id));
    if(b.best&&typeof b.best=='object')for(const k in b.best){const v=+b.best[k];if(isFinite(v)&&(u.best[k]==null||v<u.best[k]))u.best[k]=v}
-   const o=JSON.stringify(u);if(o.length>900000)return send(400,{e:'Trop de données : supprime d’anciens circuits'});await R('SET','u:'+u.name,o);return send(200,out(u))}
+   if(b.sh&&typeof b.sh=='object'){const h=u.sh=u.sh||{o:{skins:[],badges:[]},s:{},b:''},bo=b.sh.o||{},ok=(a,m)=>(Array.isArray(a)?a:[]).filter(x=>typeof x=='string'&&x.length<=12).slice(0,m);h.o={skins:[...new Set([...(h.o.skins||[]),...ok(bo.skins,30)])],badges:[...new Set([...(h.o.badges||[]),...ok(bo.badges,10)])]};if(b.sh.s&&typeof b.sh.s=='object')for(const k of Object.keys(b.sh.s).slice(0,100))if(typeof b.sh.s[k]=='string'&&b.sh.s[k].length<=12)h.s[k]=b.sh.s[k];if(typeof b.sh.b=='string'&&b.sh.b.length<=4)h.b=b.sh.b}
+   const rw=u.rw||0;u.rw=0;const o=JSON.stringify(u);if(o.length>900000)return send(400,{e:'Trop de données : supprime d’anciens circuits'});await R('SET','u:'+u.name,o);return send(200,{...out(u),rw})}
   if(p=='redeem'){const cd=String(b.code||'').trim().toUpperCase(),k=cd.length<40&&await gj('c:'+cd);if(!k)return send(400,{e:'Code invalide'});
+   if(b.kind==='premium'&&k.type!=='premium')return send(400,{e:'Ce code est un code promo de crédits : saisis-le dans « Utiliser un code promo »'});if(b.kind==='promo'&&k.type==='premium')return send(400,{e:'Ce code est un code Premium : saisis-le dans « Passer à Premium »'});
    if(!await R('SADD','cb:'+cd,u.name))return send(400,{e:'Déjà utilisé sur ce compte'});if(await R('INCR','cu:'+cd)>k.uses){await R('DECR','cu:'+cd);await R('SREM','cb:'+cd,u.name);return send(400,{e:'Code déjà utilisé'})}
    let msg;if(k.type=='premium'){u.prem=1;msg='★ Premium activé !';if(k.adm){u.adm=1;msg='★ Premium et administration activés !'}}else{u.b+=k.credits;msg='+'+k.credits+' crédits !'}await sj('u:'+u.name,u);return send(200,{msg})}
+  if(p=='community/publish'){const t=b.t;if(!t||!Array.isArray(t.p)||t.p.length<3||t.p.length>100)return send(400,{e:'Circuit invalide (3 à 100 points)'});const el=Array.isArray(t.el)?t.el.slice(0,60):[];
+   const d={p:t.p.map(q=>[0,1,2,3,4].map(i=>Number(q[i])||0)),el:el.map(e=>Array.isArray(e)?e:[]),seed:+t.seed||0};if(+t.aw)d.aw=Math.min(25000,+t.aw);if(+t.ah)d.ah=Math.min(15200,+t.ah);if(t.night!=null)d.night=+t.night;if(t.env==='sea'||t.env==='air')d.env=t.env;
+   if(JSON.stringify(d).length>150000)return send(400,{e:'Circuit trop volumineux'});if((await R('SMEMBERS','cp:'+u.name)).length>=25)return send(400,{e:'Maximum 25 circuits publics'});
+   const prem=d.p.length>50||el.length>30||(d.aw||0)>12000||(d.ah||0)>7000||el.some(e=>e[0]==17)||!!d.env,id='m'+Date.now().toString(36)+C.randomBytes(3).toString('hex'),n=String(t.n||'Circuit').replace(/[<>&"'`]/g,'').slice(0,40)||'Circuit';
+   await sj('cm:'+id,{id,n,by:String(u.disp||u.name).replace(/[<>&"'`]/g,'').slice(0,30),uid:u.name,bg:String(b.bg||'').slice(0,4),d,th:d.p.map(q=>[Math.round(q[0]),Math.round(q[1]),0,q[3],q[4]]),aw:d.aw,ah:d.ah,env:d.env,prem,cost:Math.max(0,Math.min(1e6,Math.round(+b.cost)||0)),dl:0,rs:0,rc:0,t:Date.now()});
+   await R('SADD','cmlist',id);await R('SADD','cp:'+u.name,id);return send(200,{id,prem})}
+  if(p=='community/unpublish'){const id=String(b.id||''),c=await gj('cm:'+id);if(c&&c.uid!==u.name&&!u.adm)return send(403,{e:'Ce circuit n’est pas à toi'});await R('DEL','cm:'+id);await R('SREM','cmlist',id);if(c)await R('SREM','cp:'+c.uid,id);return send(200,{ok:1})}
+  if(p=='community/download'){const id=String(b.id||''),c=await gj('cm:'+id);if(!c)return send(404,{e:'Circuit introuvable (retiré de la communauté ?)'});if(c.prem&&!u.prem)return send(403,{e:'Circuit Premium : réservé aux membres Premium'});if(c.uid===u.name)return send(200,{ok:1,own:1});
+   if(await R('SADD','cd:'+id,u.name)){c.dl=(c.dl||0)+1;await sj('cm:'+id,c);if(c.dl%100==0){const a=await gj('u:'+c.uid);if(a){a.b+=10000;a.rw=(a.rw||0)+1;await sj('u:'+a.name,a)}}}return send(200,{dl:c.dl})}
+  if(p=='community/rate'){const id=String(b.id||''),c=await gj('cm:'+id),st=Math.round(+b.stars);if(!c)return send(404,{e:'Circuit introuvable'});if(c.uid===u.name)return send(400,{e:'Tu ne peux pas noter ton propre circuit'});if(!(st>=1&&st<=5))return send(400,{e:'Note invalide'});
+   const prev=+(await R('HGET','cr:'+id,u.name))||0;await R('HSET','cr:'+id,u.name,st);if(prev)c.rs=(c.rs||0)+st-prev;else{c.rs=(c.rs||0)+st;c.rc=(c.rc||0)+1}await sj('cm:'+id,c);return send(200,{rs:c.rs,rc:c.rc})}
   if(!u.adm)return send(403,{e:'Réservé à l’administrateur'});
   if(p=='admin/prices'&&M=='PUT'){const o={};for(const k in b){const v=+b[k];if(isFinite(v)&&v>=0&&v<1e7)o[k]=Math.round(v)}await sj('pr',o);return send(200,{pr:o})}
   if(p=='admin/users'){const ns=(await R('SMEMBERS','users')).slice(0,300),vs=ns.length?await R('MGET',...ns.map(n=>'u:'+n)):[];return send(200,{users:vs.filter(Boolean).map(x=>{const y=JSON.parse(x);roll(y);return{name:y.disp||y.name,c:y.d+y.b,prem:!!y.prem,adm:!!y.adm}})})}
