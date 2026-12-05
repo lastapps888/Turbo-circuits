@@ -31,7 +31,7 @@ async function verify(pv,cr){
   const ok=C.verify('RSA-SHA256',Buffer.from(h+'.'+pl),C.createPublicKey({key:k,format:'jwk'}),Buffer.from(sg,'base64url'));return ok&&P.iss=='https://appleid.apple.com'&&P.aud===I&&P.exp*1000>Date.now()?{sub:P.sub,email:String(P.email_verified)=='true'?P.email:'',name:P.email}:null}
  return null}
 module.exports=async(req,res)=>{
- res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Access-Control-Allow-Headers','Content-Type,Authorization');res.setHeader('Access-Control-Allow-Methods','GET,POST,PUT,OPTIONS');
+ res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');res.setHeader('Access-Control-Allow-Origin','*');res.setHeader('Access-Control-Allow-Headers','Content-Type,Authorization,X-TC-H');res.setHeader('Access-Control-Allow-Methods','GET,POST,PUT,DELETE,OPTIONS');
  const send=(c,o)=>{res.statusCode=c;res.end(JSON.stringify(o))};if(req.method=='OPTIONS')return send(204,{});
  try{if(!DB||!TK){if(String(req.query&&req.query.r)=='ping')return send(200,{tc:1,db:0});return send(500,{e:'Base de données non configurée'})}await init();PR=(await gj('pr'))||{};
   const p=String((req.query&&req.query.r)||''),b=typeof req.body=='string'?JSON.parse(req.body||'{}'):(req.body||{}),M=req.method;
@@ -43,7 +43,7 @@ module.exports=async(req,res)=>{
    if(!await R('SET','u:'+n,JSON.stringify(newU(n,{email:em,salt:sl,h:hp(pw,sl)})),'NX')){await R('DEL','e:'+em);return send(400,{e:'Ce nom d’utilisateur est déjà pris'})}
    await R('SADD','users',n);return send(200,{tok:mkTok(n),u:n})}
   if(p=='login'){const n=String(b.u||'').trim().toLowerCase();let u=await gj('u:'+n);if(!u&&n.includes('@')){const nm=await R('GET','e:'+n);if(nm)u=await gj('u:'+nm)}
-   if(!u||!u.h||hp(String(b.p||''),u.salt)!==u.h)return send(400,{e:'Nom d’utilisateur ou mot de passe incorrect'});return send(200,{tok:mkTok(u.name),u:u.disp||u.name})}
+   if(!u||!u.h||hp(String(b.p||''),u.salt)!==u.h)return send(400,{e:'Nom d’utilisateur ou mot de passe incorrect'});if(u.ban)return send(403,{e:'Compte banni'+(u.ban!==1?' : '+u.ban:'')});return send(200,{tok:mkTok(u.name),u:u.disp||u.name})}
   if(p=='forgot'){const em=String(b.email||'').trim().toLowerCase(),nm=EM.test(em)&&await R('GET','e:'+em),u=nm&&await gj('u:'+nm);
    if(u&&u.h&&Date.now()-(u.rl||0)>60000){u.rl=Date.now();await sj('u:'+u.name,u);const t=C.randomBytes(24).toString('hex');await R('SET','r:'+C.createHash('sha256').update(t).digest('hex'),u.name,'EX',3600);
     await mail(em,'Turbo Circuits — nouveau mot de passe','Bonjour '+u.name+',\n\nPour choisir un nouveau mot de passe, ouvre ce lien (valable 1 heure) :\n'+(process.env.PUBLIC_URL||'https://'+req.headers.host)+'/#reset='+t+'\n\nSi tu n’as rien demandé, ignore ce message.')}
@@ -55,6 +55,8 @@ module.exports=async(req,res)=>{
    if(!u){u=newU(key,{disp:em||id.name||key,email:em});if(await R('SET','u:'+key,JSON.stringify(u),'NX'))await R('SADD','users',key);if(em)await R('SET','e:'+em,key,'NX')}
    return send(200,{tok:mkTok(u.name),u:u.disp||u.name})}
   const u=await who(req);
+  if(u&&u.ban)return send(403,{e:'Compte banni'+(u.ban!==1?' : '+u.ban:'')});
+  if(u&&!u.adm&&process.env.TC_HASH&&String(req.headers['x-tc-h']||'')!==process.env.TC_HASH)return send(403,{e:'Version du jeu modifiée ou obsolète : recharge la page'});
   if(p=='community/list'){const ids=(await R('SMEMBERS','cmlist')).slice(0,300),vs=ids.length?await R('MGET',...ids.map(i=>'cm:'+i)):[];return send(200,{items:vs.filter(Boolean).map(x=>{const c=JSON.parse(x);return{id:c.id,n:c.n,by:c.by,bg:c.bg,dl:c.dl||0,rs:c.rs||0,rc:c.rc||0,prem:!!c.prem,cost:c.cost||0,env:c.env||'',aw:c.aw,ah:c.ah,p:c.th,own:!!u&&c.uid===u.name,t:c.t}})})}
   if(p=='community/get'){const c=await gj('cm:'+String((req.query&&req.query.id)||''));if(!c)return send(404,{e:'Circuit introuvable (retiré de la communauté ?)'});if(c.prem&&!(u&&u.prem))return send(403,{e:'Circuit Premium : réservé aux membres Premium'});return send(200,{c:{id:c.id,n:c.n,...c.d}})}
   if(!u)return send(401,{e:'Non connecté'});
@@ -83,9 +85,14 @@ module.exports=async(req,res)=>{
    const prev=+(await R('HGET','cr:'+id,u.name))||0;await R('HSET','cr:'+id,u.name,st);if(prev)c.rs=(c.rs||0)+st-prev;else{c.rs=(c.rs||0)+st;c.rc=(c.rc||0)+1}await sj('cm:'+id,c);return send(200,{rs:c.rs,rc:c.rc})}
   if(!u.adm)return send(403,{e:'Réservé à l’administrateur'});
   if(p=='admin/prices'&&M=='PUT'){const o={};for(const k in b){const v=+b[k];if(isFinite(v)&&v>=0&&v<1e7)o[k]=Math.round(v)}await sj('pr',o);return send(200,{pr:o})}
-  if(p=='admin/users'){const ns=(await R('SMEMBERS','users')).slice(0,300),vs=ns.length?await R('MGET',...ns.map(n=>'u:'+n)):[];return send(200,{users:vs.filter(Boolean).map(x=>{const y=JSON.parse(x);roll(y);return{name:y.disp||y.name,c:y.d+y.b,prem:!!y.prem,adm:!!y.adm}})})}
+  if(p=='admin/users'){const ns=(await R('SMEMBERS','users')).slice(0,300),vs=ns.length?await R('MGET',...ns.map(n=>'u:'+n)):[];return send(200,{users:vs.filter(Boolean).map(x=>{const y=JSON.parse(x);roll(y);return{id:y.name,name:y.disp||y.name,c:y.d+y.b,prem:!!y.prem,adm:!!y.adm,ban:!!y.ban}})})}
   if(p=='admin/grant'){const k=String(b.u||'').trim().toLowerCase();let t=await gj('u:'+k);if(!t&&k.includes('@')){const nm=await R('GET','e:'+k);if(nm)t=await gj('u:'+nm)}const n=Math.round(+b.credits);if(!t)return send(400,{e:'Joueur introuvable'});if(!isFinite(n)||!n)return send(400,{e:'Montant invalide'});roll(t);t.b=Math.max(0,t.b+n);await sj('u:'+t.name,t);return send(200,{c:t.d+t.b})}
-  if(p=='admin/codes'){if(M=='GET'){const cs=(await R('SMEMBERS','codes')).slice(0,200);const L=await Promise.all(cs.map(async c=>{const k=await gj('c:'+c);if(!k)return null;const[n,by]=await Promise.all([R('GET','cu:'+c),R('SMEMBERS','cb:'+c)]);return{...k,used:+n||0,by:by||[]}}));return send(200,{codes:L.filter(Boolean).sort((a,b)=>(b.t||0)-(a.t||0))})}
+  if(p=='admin/ban'||p=='admin/revoke'||p=='admin/deluser'){const k=String(b.u||'').trim().toLowerCase();let t=await gj('u:'+k);if(!t&&k.includes('@')){const nm=await R('GET','e:'+k);if(nm)t=await gj('u:'+nm)}if(!t)return send(400,{e:'Joueur introuvable'});if(t.adm||t.name===u.name)return send(400,{e:'Impossible sur un administrateur ou sur toi-même'});
+   if(p=='admin/ban'){t.ban=b.ban===false?0:(String(b.why||'').slice(0,80)||1);await sj('u:'+t.name,t);return send(200,{ok:1,ban:!!t.ban})}
+   if(p=='admin/revoke'){t.prem=0;await sj('u:'+t.name,t);return send(200,{ok:1})}
+   await R('DEL','u:'+t.name);await R('SREM','users',t.name);if(t.email)await R('DEL','e:'+t.email);return send(200,{ok:1})}
+  if(p=='admin/codes'||p=='admin/codedel'){if(M=='GET'){const cs=(await R('SMEMBERS','codes')).slice(0,200);const L=await Promise.all(cs.map(async c=>{const k=await gj('c:'+c);if(!k)return null;const[n,by]=await Promise.all([R('GET','cu:'+c),R('SMEMBERS','cb:'+c)]);return{...k,used:+n||0,by:by||[]}}));return send(200,{codes:L.filter(Boolean).sort((a,b)=>(b.t||0)-(a.t||0))})}
+   if(M=='DELETE'||p=='admin/codedel'){const cd=String(b.code||'').toUpperCase(),k=await gj('c:'+cd);if(!k)return send(404,{e:'Code introuvable'});if(k.adm)return send(400,{e:'Le code propriétaire ne peut pas être supprimé'});let n=0;if(b.revoke&&k.type=='premium'){for(const nm of await R('SMEMBERS','cb:'+cd)){const t=await gj('u:'+String(nm).toLowerCase());if(t&&!t.adm){t.prem=0;await sj('u:'+t.name,t);n++}}}await R('DEL','c:'+cd);await R('DEL','cu:'+cd);await R('DEL','cb:'+cd);await R('SREM','codes',cd);return send(200,{ok:1,revoked:n})}
    const L=[],add=async k=>{if(await R('SET','c:'+k.code,JSON.stringify({...k,t:Date.now()}),'NX')){await R('SADD','codes',k.code);L.push(k.code);return 1}};
    if(b.type=='promo'){const cr=Math.round(+b.credits);if(!(cr>0))return send(400,{e:'Crédits invalides'});const cd=String(b.code||'').toUpperCase()||gen();if(!await add({code:cd,type:'promo',credits:cr,uses:Math.max(1,Math.round(+b.uses)||1)}))return send(400,{e:'Code déjà existant'})}
    else for(let i=0;i<Math.min(50,Math.max(1,+b.n||1));i++)await add({code:gen(),type:'premium',uses:1});
