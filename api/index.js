@@ -8,6 +8,21 @@ const DAILY=5000,LIC_DAYS=14,OWNER='XWU72NND62NDKO93ND9',day=()=>new Date().toIS
 const hp=(p,s)=>C.scryptSync(p,s,32).toString('hex'),gen=()=>Array.from(C.randomBytes(19),b=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b%32]).join('');
 let SEC,KEY,PR={};
 const newU=(name,o={})=>Object.assign({name,email:'',salt:'',h:'',d:10000,b:0,day:day(),sk:0,ld:'',up:{},prem:0,adm:0,custom:[],cars:[],best:{},del:[]},o);
+
+// ---- Anti-modification : le serveur calcule lui-même l'empreinte officielle du jeu (aucun réglage à faire).
+// Il lit index.html (ou le télécharge sur le site) et compare avec l'empreinte envoyée par le navigateur.
+// Si l'empreinte officielle est introuvable, la vérification est ignorée (les joueurs ne sont jamais bloqués à tort).
+const cyr=s=>{let h1=0xdeadbeef,h2=0x41c6ce57;for(let i=0,c;i<s.length;i++){c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);return(4294967296*(2097151&h2)+(h1>>>0)).toString(36)};
+let HC={h:null,t:0};
+const mainHash=html=>{const T='<script type="text/plain" id="tcm">',a=html.indexOf(T);if(a<0)return null;const b=html.indexOf('</script>',a+T.length);if(b<0)return null;return cyr(html.slice(a+T.length,b).replace(/\r\n/g,'\n'))};
+async function officialHash(req){
+ if(process.env.TC_HASH)return process.env.TC_HASH;
+ if(HC.t&&Date.now()-HC.t<6e5)return HC.h;
+ let h=null;
+ try{const fs=require('fs'),path=require('path');for(const f of[path.join(process.cwd(),'index.html'),path.join(__dirname,'index.html'),path.join(__dirname,'..','index.html'),path.join(process.cwd(),'public','index.html')]){try{h=mainHash(fs.readFileSync(f,'utf8'));if(h)break}catch(e){}}}catch(e){}
+ if(!h){try{const host=req.headers['x-forwarded-host']||req.headers.host;if(host){const r=await fetch('https://'+host+'/',{headers:{'Cache-Control':'no-cache'}});h=mainHash(await r.text())}}catch(e){}}
+ HC={h,t:Date.now()};return h}
+async function hashOk(req){const off=await officialHash(req);if(!off)return true;return String(req.headers['x-tc-h']||'')===off}
 async function init(){if(SEC)return;
  let s=process.env.SESSION_SECRET||await R('GET','secret');if(!s){await R('SET','secret',C.randomBytes(32).toString('hex'),'NX');s=await R('GET','secret')}
  let k=await R('GET','key');if(!k){const g=C.generateKeyPairSync('ec',{namedCurve:'P-256'});await R('SET','key',JSON.stringify({priv:g.privateKey.export({type:'pkcs8',format:'pem'}),pub:g.publicKey.export({format:'jwk'})}),'NX');k=await R('GET','key')}
@@ -56,7 +71,7 @@ module.exports=async(req,res)=>{
    return send(200,{tok:mkTok(u.name),u:u.disp||u.name})}
   const u=await who(req);
   if(u&&u.ban)return send(403,{e:'Compte banni'+(u.ban!==1?' : '+u.ban:'')});
-  if(u&&!u.adm&&process.env.TC_HASH&&String(req.headers['x-tc-h']||'')!==process.env.TC_HASH)return send(403,{e:'Version du jeu modifiée ou obsolète : recharge la page'});
+  if(u&&!u.adm&&!(await hashOk(req)))return send(403,{e:'Version du jeu modifiée ou obsolète : recharge la page'});
   if(p=='community/list'){const ids=(await R('SMEMBERS','cmlist')).slice(0,300),vs=ids.length?await R('MGET',...ids.map(i=>'cm:'+i)):[];return send(200,{items:vs.filter(Boolean).map(x=>{const c=JSON.parse(x);return{id:c.id,n:c.n,by:c.by,bg:c.bg,dl:c.dl||0,rs:c.rs||0,rc:c.rc||0,prem:!!c.prem,cost:c.cost||0,env:c.env||'',aw:c.aw,ah:c.ah,p:c.th,own:!!u&&c.uid===u.name,t:c.t}})})}
   if(p=='community/get'){const c=await gj('cm:'+String((req.query&&req.query.id)||''));if(!c)return send(404,{e:'Circuit introuvable (retiré de la communauté ?)'});if(c.prem&&!(u&&u.prem))return send(403,{e:'Circuit Premium : réservé aux membres Premium'});return send(200,{c:{id:c.id,n:c.n,...c.d}})}
   if(!u)return send(401,{e:'Non connecté'});
